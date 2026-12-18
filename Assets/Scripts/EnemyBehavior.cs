@@ -1,11 +1,13 @@
 using System.Collections.Generic;
-using System.IO;
 using UnityEngine;
 
 [RequireComponent(typeof(EnemyController))]
 public class EnemyBehavior : MonoBehaviour
 {
     EnemyController controller;
+
+    [SerializeField] float aggroRange;
+    [SerializeField] float shootRange;
     private void Awake()
     {
         // controller has the animations + moving + shooting
@@ -15,16 +17,6 @@ public class EnemyBehavior : MonoBehaviour
     private void Start()
     {
         controller.InitializeController();
-
-        // imagine get path would be replaced with "GetDjikstraPath(player.transform.position);"
-        List<Vector2Int> path = GetPath(new Vector3(14, 0, -14));
-
-        if (path.Count > 0)
-        {
-            // You add a list of vector2int (the tiles position in gridspace) as the walk buffer.
-            // The controller will walk automatically once you add a path to it's buffer.
-            controller.SetMoveBuffer(path);
-        }
     }
     private void Update()
     {
@@ -34,9 +26,36 @@ public class EnemyBehavior : MonoBehaviour
         //MoveNorth();
 
         // Maybe update your statemachine here? ;)
-        if (controller.moveBuffer.Count == 0)
+
+        if(Vector3.Distance(transform.position, ThirdPersonMovement.playerPosition) < aggroRange)
         {
-            controller.SetMoveBuffer(GetPath(new Vector3(14, 0, -14)));
+            controller.moveBuffer.Clear();
+            List<Vector2Int> path = BFSGetPath(ThirdPersonMovement.playerPosition);
+            controller.SetMoveBuffer(path);
+
+            if(Vector3.Distance(transform.position, ThirdPersonMovement.playerPosition) < shootRange)
+            {
+
+                if (controller.shootBuffer.Count > 0)
+                {
+                    controller.shootBuffer.Clear();
+                }
+
+                if (controller.shootBuffer.Count == 0)
+                {
+                    controller.moveBuffer.Clear();
+                    controller.AddShootBuffer(ThirdPersonMovement.playerPosition - new Vector3(0, 1f, 0));
+                }
+            }
+
+
+        } 
+        else
+        {
+            if (controller.moveBuffer.Count == 0)
+            {
+                controller.SetMoveBuffer(BFSGetPath(transform.position + new Vector3(Random.Range(-5, 5), 0, Random.Range(-5, 5)))); //Scouting
+            }
         }
     }
 
@@ -47,70 +66,81 @@ public class EnemyBehavior : MonoBehaviour
         if (controller.CanStep(myCurrent, moveForward)) controller.AppendMoveBuffer(moveForward);
     }
 
-    public List<Vector2Int> GetPath(Vector3 aGoal)
+    class BFSNode
+    {
+        public BFSNode(Vector2Int aPosition)
+        { 
+            position = aPosition;
+        }
+        public BFSNode parent = null;
+        public Vector2Int position;
+    }
+
+    public List<Vector2Int> BFSGetPath(Vector3 aGoal)
     {
         List<Vector2Int> path = new List<Vector2Int>();
+        List<BFSNode> visitiedNodes = new();
+        Queue<BFSNode> UnvisitiedNodes = new();
 
         // In the beginning for your djikstra you might want a start and goal position in gridspace!
         // GetPosition will return a world pos converted to gridspace
         // (it will always return the closest tile to the position you gave)
 
-        Vector2Int start = controller.GetPosition(transform.position);
+        BFSNode start = new BFSNode(controller.GetPosition(transform.position));
+        UnvisitiedNodes.Enqueue(start);
+        visitiedNodes.Add(start);
 
+        BFSNode goal = new BFSNode(controller.GetPosition(aGoal));
 
-        Vector2Int goal = controller.GetPosition(aGoal);
-
-
-        // you can check if a point is even walkable
-        if (!controller.IsWalkable(start) || !controller.IsWalkable(goal))
+        if (!controller.IsWalkable(start.position) || !controller.IsWalkable(goal.position))
         {
             return path;
         }
 
-        // you can get the 8 neighbors of a tile
-        List<Vector2Int> neighbors = controller.GetNeighbors(start);
+        BFSNode current = null;
 
-        // This current acts as a marker for where i currently am in the algorithm
-        Vector2Int current = start;
-
-        for (int i = 0; i < neighbors.Count; i++)
+        while (UnvisitiedNodes.Count > 0)
         {
-            // can step will see if you can actually walk to this tile FROM x to y
-            // if the tile you want to walk to is too far away it won't work
-            // CanStep will also do a IsWalkable check for you.
-            if (controller.CanStep(current, neighbors[i]))
-            {
-                current = neighbors[i];
-                path.Add(current);
-            }
-        }
+            current = UnvisitiedNodes.Dequeue();
+            BFSNode tempParent = current;
+            List<Vector2Int> neighbors = controller.GetNeighbors(current.position);
 
-        // The following code is just filling the path with more tiles going positive in x.
-        // if at any point i reach a tile that i can't step on, i break the for loop.
-        for (int i = 0; i < 100; i++)
-        {
-            if (controller.CanStep(current, current + new Vector2Int(1, 0)))
+            if(current.position == goal.position)
             {
-                current = current + new Vector2Int(1, 0);
-                path.Add(current);
-            }
-            else
-            {
+                Debug.Log("BFS Reached the goal");
                 break;
             }
+
+            for (int i = 0; i < neighbors.Count && !visitiedNodes.Contains(goal); i++)
+            {
+                bool canAddNeighbour = true;
+                if (controller.CanStep(current.position, neighbors[i]))
+                {
+                    foreach(BFSNode visited in visitiedNodes)
+                    {
+                        if(visited.position == neighbors[i])
+                        {
+                            canAddNeighbour = false;
+                            break;
+                        }
+                    }
+
+                    if (canAddNeighbour)
+                    {
+                        visitiedNodes.Add(new BFSNode(neighbors[i]) { parent = tempParent });
+                        UnvisitiedNodes.Enqueue(new BFSNode(neighbors[i]) {parent = tempParent});
+                    }
+                }
+            }
         }
 
-        // You can also try to shoot at a position! like the player >:)
-        // Adding multiple at the same time means that the enemy will
-        // stop moving and shoot until it's shoot buffer is empty
+        while (current.position != start.position)
+        {
+            path.Add(current.position);
+            current = current.parent;
+        }   
 
-        // Remember! The shoot buffer is not part of the grid positions,
-        // It only lives in world position.
-        controller.AddShootBuffer(transform.position + new Vector3(10, 0, 0));
-        controller.AddShootBuffer(transform.position + new Vector3(-10, 0, 0));
-        controller.AddShootBuffer(transform.position + new Vector3(0, 0, 10));
-        controller.AddShootBuffer(transform.position + new Vector3(0, 0, -10));
-
+        path.Reverse();
         return path;
     }
 }
